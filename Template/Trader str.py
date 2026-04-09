@@ -11,13 +11,13 @@ class Trader:
     "EMERALDS": {
         "take_threshold": 1.5, #edit
         "inv_lambda": 0.1, #edit
-        "position_limit": 20,
+        "position_limit": 80,
         "fair": 10000, #given
         },
     "TOMATOES": {
         "take_threshold": 2.5, #edit
         "inv_lambda": 0.08, #edit
-        "position_limit": 20, #given
+        "position_limit": 80, #given
         },
     }
 
@@ -149,18 +149,18 @@ class Trader:
         return prod_market["mid"]
     #TODO: Implement these
     
-    def take_orders(self, product: str, market: dict, res_price: float):
+    def take_orders(self, product: str, prod_market: dict, res_price: float):
         params = self.PARAMS[product]
         thres = params["take_threshold"]
         pos_limit = params["position_limit"]
 
         orders = []
 
-        position = market["position"]
-        best_bid = market["best_bid"]
-        best_ask = market["best_ask"]
-        bid_vol = market["bid_vol"]
-        ask_vol = market["ask_vol"]
+        position = prod_market["position"]
+        best_bid = prod_market["best_bid"]
+        best_ask = prod_market["best_ask"]
+        bid_vol = prod_market["bid_vol"]
+        ask_vol = prod_market["ask_vol"]
 
         if best_bid > res_price + thres:
             sell_qty = min(bid_vol, position + pos_limit)
@@ -174,7 +174,7 @@ class Trader:
 
         return orders
     
-    def make_orders(self, product: str, market: dict, res_price: float):
+    def make_orders(self, product: str, prod_market: dict, res_price: float):
         return 
     
     

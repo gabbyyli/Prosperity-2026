@@ -204,7 +204,7 @@ for p in book["product"].unique():
     model = LinearRegression()
     model.fit(X, y)
 
-    print("\n====", p, "micro_dev + ret_5 + imb_rolling_5 ==== fair_5_minus_mid")
+    print("\n====", p, "micro_dev + ret_5 + imb_rolling_5 ==== ")
     print("intercept:", model.intercept_)
     print("coef:", dict(zip(X.columns, model.coef_)))
     print("R^2:", model.score(X, y))

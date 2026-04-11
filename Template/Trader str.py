@@ -57,13 +57,17 @@ class Trader:
         if prod_cache["last_timestamp"] == timestamp:
             return
         
-        prod_cache["mid_history"].append(prod_market["mid"])
-        prod_cache["imb_history"].append(prod_market["imbalance"])
+        mid = prod_market["mid"]
+        imbalance = prod_market["imbalance"]
+        
+        if mid is not None:
+            prod_cache["mid_history"].append(mid)
+            prod_cache["mid_history"] = prod_cache["mid_history"][-20:]
 
-        prod_cache["mid_history"] = prod_cache["mid_history"][-20:]
-        prod_cache["imb_history"] = prod_cache["imb_history"][-5:]
+            prod_cache["imb_history"].append(imbalance)
+            prod_cache["imb_history"] = prod_cache["imb_history"][-5:]
 
-        prod_cache["timestamp"] = timestamp
+        prod_cache["last_timestamp"] = timestamp
 
     def dump_cache(self, cache: dict) -> str:
         return json.dumps(cache)
@@ -71,37 +75,51 @@ class Trader:
     # ==================== Load prod_market data from state ====================
 
     def load_data_from_state(self, state: TradingState, product: str, order_depth: OrderDepth) -> dict:
-        if not order_depth.buy_orders or not order_depth.sell_orders:
-            return None
-        best_bid = max(order_depth.buy_orders.keys())
+        buy_orders = order_depth.buy_orders
+        sell_orders = order_depth.sell_orders
 
-        best_ask = min(order_depth.sell_orders.keys())
+        best_bid = max(buy_orders.keys()) if buy_orders else None
+        best_ask = min(sell_orders.keys()) if sell_orders else None
 
-        best_bid_vol = order_depth.buy_orders[best_bid]
-
-        best_ask_vol = -order_depth.sell_orders[best_ask]
-
-        mid = (best_ask + best_bid)/2
-
-        total_best_vol = best_ask_vol + best_bid_vol
-
-        imbalance = (best_bid_vol - best_ask_vol)/total_best_vol if total_best_vol != 0 else 0.0
-
-        micro = (best_bid_vol*best_ask + best_ask_vol*best_bid)/total_best_vol if total_best_vol != 0 else mid
-
-        micro_dev = micro - mid
+        bid_vol = buy_orders[best_bid] if best_bid is not None else 0
+        ask_vol = -sell_orders[best_ask] if best_ask is not None else 0   # keep positive
 
         position = state.position.get(product, 0)
+
+        # mid
+        if best_bid is not None and best_ask is not None:
+            mid = (best_bid + best_ask) / 2
+        elif best_bid is not None:
+            mid = best_bid
+        elif best_ask is not None:
+            mid = best_ask
+        else:
+            mid = None
+
+        # imbalance / micro
+        total_best_vol = bid_vol + ask_vol
+
+        if total_best_vol > 0 and best_bid is not None and best_ask is not None:
+            imbalance = (bid_vol - ask_vol) / total_best_vol
+            micro = (bid_vol * best_ask + ask_vol * best_bid) / total_best_vol
+            micro_dev = micro - mid
+        else:
+            imbalance = 0.0
+            micro = mid
+            micro_dev = 0.0
 
         return {
             "best_bid": best_bid,
             "best_ask": best_ask,
-            "bid_vol": best_bid_vol,
-            "ask_vol": best_ask_vol,
+            "bid_vol": bid_vol,
+            "ask_vol": ask_vol,
             "mid": mid,
+            "micro": micro,
             "imbalance": imbalance,
             "micro_dev": micro_dev,
             "position": position,
+            "has_bid": best_bid is not None,
+            "has_ask": best_ask is not None,  
         } #prod_market
 
     # ==================== Compute features ====================
@@ -134,22 +152,42 @@ class Trader:
             )
         return 0.0
     
+    def compute_alpha(self, product: str, features: dict) -> float:
+        if product == "EMERALDS":
+            return 0.0
+        elif product == "TOMATOES": #Edit this
+            return (
+                -0.0138
+                + 1.1289 * features["micro_dev"]
+                - 0.2123 * features["ret_5"]
+                + 0.1902 * features["imb_rolling_5"]
+            )
+        return 0.0
+    
     def compute_res_price(self, product: str, prod_market: dict, features: dict) -> float:
         position = prod_market["position"]
-        inv_lambda = 0.0
         alpha = self.compute_alpha(product, features)
 
+        params = self.PARAMS[product]
+        inv_lambda = params.get("inv_lambda", 0.0)
+
         if product == "EMERALDS":
-            fair = 10000
+            fair = params.get("fair_value", 10000)
             return fair + alpha - inv_lambda * position
 
-        elif product == "TOMATOES":
-            return prod_market["mid"] + alpha - inv_lambda * position
+        if product == "TOMATOES":
+            mid = prod_market["mid"]
+            if mid is None:
+                return None
+            return mid + alpha - inv_lambda * position
 
-        return prod_market["mid"]
+        mid = prod_market["mid"]
+        if mid is None:
+            return None
+        return mid + alpha - inv_lambda * position
     #TODO: Implement these
     
-    def take_orders(self, product: str, prod_market: dict, res_price: float):
+    def take_orders(self, product: str, prod_market: dict, res_price: float) -> (list, int):
         params = self.PARAMS[product]
         thres = params["take_threshold"]
         pos_limit = params["position_limit"]
@@ -161,20 +199,23 @@ class Trader:
         best_ask = prod_market["best_ask"]
         bid_vol = prod_market["bid_vol"]
         ask_vol = prod_market["ask_vol"]
+        curr_pos = position
 
         if best_bid > res_price + thres:
             sell_qty = min(bid_vol, position + pos_limit)
             if sell_qty > 0:
                 orders.append(Order(product, best_bid, -sell_qty))
+                curr_pos -= sell_qty
 
         if best_ask < res_price - thres:
             buy_qty = min(ask_vol, pos_limit - position)
             if buy_qty > 0:
                 orders.append(Order(product, best_ask, buy_qty))
+                curr_pos += buy_qty
 
-        return orders
+        return orders, curr_pos
     
-    def make_orders(self, product: str, prod_market: dict, res_price: float):
+    def make_orders(self, product: str, prod_market: dict, res_price: float) -> (list, int):
         return 
     
     
@@ -197,9 +238,6 @@ class Trader:
 
             prod_market = self.load_data_from_state(state, product, order_depth)
 
-            if prod_market is None:
-                result[product] = orders
-                continue
 
             self.update_cache(cache, product, time, prod_market)
 
@@ -208,7 +246,10 @@ class Trader:
             #TODO: stradegy here
             alpha = self.compute_alpha(product, features)
             res_price = self.compute_res_price(product, prod_market, features)
-            orders += self.take_orders(product, prod_market, res_price)
+            if res_price is not None:
+                orders += self.take_orders(product, prod_market, res_price)
+
+            result[product] = orders
 
 
         traderData = self.dump_cache(cache)
